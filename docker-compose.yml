@@ -1,0 +1,121 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: quant
+      POSTGRES_PASSWORD: quant
+      POSTGRES_DB: quantdb
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U quant -d quantdb"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: quant
+      RABBITMQ_DEFAULT_PASS: quant
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+  backtest_service:
+    build:
+      context: .
+      dockerfile: backtest_service/Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://quant:quant@postgres:5432/quantdb
+      REDIS_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://quant:quant@rabbitmq:5672//
+      RISK_SERVICE_URL: http://risk_service:8001
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  backtest_worker:
+    build:
+      context: .
+      dockerfile: backtest_service/Dockerfile
+    command: celery -A backtest_service.app.celery_app:celery_app worker --loglevel=info --concurrency=4 -Q backtest
+    environment:
+      DATABASE_URL: postgresql://quant:quant@postgres:5432/quantdb
+      REDIS_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://quant:quant@rabbitmq:5672//
+      RISK_SERVICE_URL: http://risk_service:8001
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      backtest_service:
+        condition: service_started
+
+  risk_service:
+    build:
+      context: .
+      dockerfile: risk_service/Dockerfile
+    ports:
+      - "8001:8001"
+    environment:
+      DATABASE_URL: postgresql://quant:quant@postgres:5432/quantdb
+      REDIS_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://quant:quant@rabbitmq:5672//
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  risk_worker:
+    build:
+      context: .
+      dockerfile: risk_service/Dockerfile
+    command: celery -A risk_service.app.celery_app:celery_app worker --loglevel=info --concurrency=2 -Q risk
+    environment:
+      DATABASE_URL: postgresql://quant:quant@postgres:5432/quantdb
+      REDIS_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://quant:quant@rabbitmq:5672//
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      risk_service:
+        condition: service_started
+
+volumes:
+  pgdata:
